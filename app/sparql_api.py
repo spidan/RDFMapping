@@ -1,6 +1,6 @@
 """SPARQL 1.1 Protocol endpoint (query operation) over the stored graphs.
 
-GET  /sparql?query=...
+GET  /sparql?query=...[&default-graph-uri=...][&named-graph-uri=...]
 POST /sparql   (application/x-www-form-urlencoded with query=...,
                 or application/sparql-query with the query as the body)
 
@@ -66,7 +66,16 @@ def negotiate(accept: Optional[str], available: dict):
     return None
 
 
-def run_query(query: str, default_graphs: list, accept: Optional[str]) -> Response:
+def to_tsv(res) -> bytes:
+    """SPARQL TSV results (rdflib has no TSV writer): ?var header, terms in Turtle syntax."""
+    lines = ["\t".join("?" + str(v) for v in res.vars)]
+    for row in res:
+        lines.append("\t".join("" if t is None else t.n3() for t in row))
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def run_query(query: str, default_graphs: list, named_graphs: list,
+              accept: Optional[str]) -> Response:
     if not query or not query.strip():
         raise HTTPException(status_code=400, detail="No SPARQL query given (parameter 'query')")
     try:
@@ -79,6 +88,14 @@ def run_query(query: str, default_graphs: list, accept: Optional[str]) -> Respon
              if getattr(n, "name", None) == "ServiceGraphPattern" else None)
     if services:
         raise HTTPException(status_code=400, detail="SERVICE clauses are not allowed")
+
+    # FROM / FROM NAMED in the query. rdflib would download those IRIs from the
+    # web, so take them out and resolve them against the stored graphs only.
+    # A dataset given as request parameters wins over the query's own (protocol).
+    clauses = pq.algebra.pop("datasetClause", None) or []
+    if not default_graphs and not named_graphs:
+        default_graphs = [str(c["default"]) for c in clauses if "default" in c]
+        named_graphs = [str(c["named"]) for c in clauses if "named" in c]
 
     kind = pq.algebra.name  # SelectQuery, AskQuery, ConstructQuery, DescribeQuery
     if kind == "SelectQuery":
@@ -95,23 +112,30 @@ def run_query(query: str, default_graphs: list, accept: Optional[str]) -> Respon
 
     try:
         with store.lock:
-            res = store.view(default_graphs).query(pq)
-            body = res.serialize(format=fmt)
+            res = store.view(default_graphs, named_graphs).query(pq)
+            body = to_tsv(res) if fmt == "tsv" else res.serialize(format=fmt)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Query failed: {e}")
     return Response(content=body, media_type=content_type)
 
 
 @router.get("/sparql")
-async def sparql_get(request: Request, query: Optional[str] = Query(None)):
-    graphs = request.query_params.getlist("default-graph-uri")
-    return await run_in_threadpool(run_query, query or "", graphs, request.headers.get("accept"))
+async def sparql_get(request: Request, query: Optional[str] = Query(None, description="The SPARQL query")):
+    params = request.query_params
+    queries = params.getlist("query")
+    if len(queries) > 1:
+        raise HTTPException(status_code=400, detail="Only one 'query' parameter is allowed")
+    return await run_in_threadpool(
+        run_query, queries[0] if queries else "",
+        params.getlist("default-graph-uri"), params.getlist("named-graph-uri"),
+        request.headers.get("accept"))
 
 
 @router.post("/sparql")
 async def sparql_post(request: Request):
     ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
     graphs = request.query_params.getlist("default-graph-uri")
+    named = request.query_params.getlist("named-graph-uri")
     if ctype == "application/sparql-query":
         try:
             query = (await request.body()).decode("utf-8")
@@ -121,12 +145,16 @@ async def sparql_post(request: Request):
         form = await request.form()
         if "update" in form:
             raise HTTPException(status_code=400, detail="SPARQL updates are not supported")
-        query = form.get("query") or ""
+        queries = form.getlist("query")
+        if len(queries) > 1:
+            raise HTTPException(status_code=400, detail="Only one 'query' parameter is allowed")
+        query = queries[0] if queries else ""
         graphs += form.getlist("default-graph-uri")
+        named += form.getlist("named-graph-uri")
     else:
         raise HTTPException(status_code=415,
                             detail="Use application/x-www-form-urlencoded or application/sparql-query")
-    return await run_in_threadpool(run_query, query, graphs, request.headers.get("accept"))
+    return await run_in_threadpool(run_query, query, graphs, named, request.headers.get("accept"))
 
 
 # ---- putting graphs into the store ----

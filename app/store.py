@@ -13,6 +13,7 @@ import threading
 from urllib.parse import quote, unquote
 
 from rdflib import Dataset, Graph, URIRef
+from rdflib.graph import DATASET_DEFAULT_GRAPH_ID
 
 log = logging.getLogger("store")
 
@@ -96,11 +97,21 @@ def list_graphs() -> list:
                 for g in dataset.graphs() if len(g)]
 
 
-def view(default_graphs: list):
-    """What a query runs on: all graphs together, or only the chosen ones."""
-    if not default_graphs:
+def view(default_graphs: list, named_graphs: list):
+    """What a query runs on.
+
+    No graph IRIs given: all stored graphs, seen together as the default graph.
+    Otherwise a dataset of exactly what was asked for (SPARQL Protocol):
+    the default graph is the union of default_graphs, and the named graphs
+    are named_graphs. A graph that is not stored counts as empty; nothing is
+    ever fetched from the web.
+    """
+    if not default_graphs and not named_graphs:
         return dataset
-    g = Graph()
+    ds = Dataset(default_union=False)
     for iri in default_graphs:
+        ds.graph(DATASET_DEFAULT_GRAPH_ID).__iadd__(dataset.graph(URIRef(iri)))
+    for iri in named_graphs:
+        g = ds.graph(URIRef(iri))
         g += dataset.graph(URIRef(iri))
-    return g
+    return ds

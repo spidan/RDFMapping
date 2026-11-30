@@ -65,6 +65,7 @@ curl.exe -s -X POST "http://localhost:8000/sparql" --data-urlencode "query=SELEC
 - Without `-v rdf-data:/data` the graphs are lost when the container is removed.
 - Check what is stored: `curl.exe -s "http://localhost:8000/graphs"`
 - Query only one graph: add `--data-urlencode "default-graph-uri=<graph IRI>"` (GET with `-G`), or use `GRAPH <iri> { ... }` in the query. Without it, a query sees all stored graphs together.
+- `named-graph-uri=<graph IRI>` (repeatable) makes graphs available to `GRAPH ?g { ... }`. As soon as `default-graph-uri` or `named-graph-uri` is given, the query sees only those graphs (the default graph is empty if only named graphs are given). `FROM` / `FROM NAMED` in the query work on stored graphs only, and parameters in the request win over them.
 
 ### Result formats (Accept header)
 - SELECT: `application/sparql-results+json` (default), `application/sparql-results+xml`, `text/csv`, `text/tab-separated-values`
@@ -72,3 +73,10 @@ curl.exe -s -X POST "http://localhost:8000/sparql" --data-urlencode "query=SELEC
 - CONSTRUCT / DESCRIBE: `text/turtle` (default), `application/rdf+xml`, `application/n-triples`, `application/ld+json`
 
 A malformed query returns 400, an unsupported `Accept` 406. Read-only: updates and `SERVICE` are refused. `default-graph-uri` limits a query to the named graph(s); without it, a query sees all stored graphs together (use `GRAPH ?g { ... }` to tell them apart).
+
+## Running the tests
+```
+pip install -r requirements-dev.txt
+pytest
+```
+They also run on GitHub on every push and pull request (`.github/workflows/tests.yml`).
