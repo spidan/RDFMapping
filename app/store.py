@@ -97,6 +97,18 @@ def list_graphs() -> list:
                 for g in dataset.graphs() if len(g)]
 
 
+def get_graph(iri: str):
+    """A copy of a stored graph, or None if there is no such graph (or it is empty)."""
+    check_iri(iri)
+    with lock:
+        uri = URIRef(iri)
+        if uri not in {g.identifier for g in dataset.graphs()}:
+            return None
+        g = Graph()
+        g += dataset.graph(uri)
+    return g if len(g) else None
+
+
 def view(default_graphs: list, named_graphs: list):
     """What a query runs on.
 
