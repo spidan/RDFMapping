@@ -96,6 +96,17 @@
   </div>
 </div>
 
+<div class="store" id="mgBox">
+  <label for="mgName">Graph name</label>
+  <input type="text" id="mgName" spellcheck="false" placeholder="e.g. 32026R1744">
+  <button id="mgStore">Store as mapping + source graphs</button>
+  <span id="mgStatus"></span>
+  <span id="mgConfirm" hidden>
+    <button id="mgYes">Overwrite</button> <button id="mgNo">Cancel</button>
+  </span>
+</div>
+<div id="mgInfo" style="font-size:13px; margin-top:6px; word-break:break-all"></div>
+
 <label class="opt">
   <input type="checkbox" id="cleanFormex"> Clean Formex before mapping
   <span style="font-size:12px">(removes footnotes, separates words; use for Formex files, not for Cellar metadata XML; ignored for JSON)</span>
@@ -277,6 +288,47 @@ $("store").addEventListener("click", async () => {
     st.className = "error";
     st.textContent = "Request failed: " + err.message;
   }
+});
+
+// ---- Store the mapping and the source as a mapping graph and a source graph (POST /mapping-graphs) ----
+async function storeMappingGraphs(overwrite) {
+  const st = $("mgStatus");
+  st.className = "";
+  $("mgConfirm").hidden = true;
+  $("mgInfo").textContent = "";
+  const name = $("mgName").value.trim();
+  if (!name) { st.className = "error"; st.textContent = "Enter a name"; return; }
+  st.textContent = "Storing...";
+  try {
+    const res = await fetch("/mapping-graphs", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, mapping: $("mapping").value, source: $("source").value, overwrite }) });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 409) {
+      st.className = "error";
+      st.textContent = "These graphs already exist: " + data.exists.join(" and ") + ". Overwrite them?";
+      $("mgConfirm").hidden = false;
+      return;
+    }
+    if (!res.ok) {
+      st.className = "error";
+      st.textContent = "Error: " + (data.detail || res.statusText);
+      return;
+    }
+    st.textContent = data.replaced.length ? "Stored (replaced the old graphs)" : "Stored";
+    $("mgInfo").textContent = "Use in a query: named-graph-uri=" + data.mapping_graph +
+      "  and  named-graph-uri=" + data.source_graph;
+  } catch (err) {
+    st.className = "error";
+    st.textContent = "Request failed: " + err.message;
+  }
+}
+$("mgStore").addEventListener("click", () => storeMappingGraphs(false));
+$("mgYes").addEventListener("click", () => storeMappingGraphs(true));
+$("mgNo").addEventListener("click", () => {
+  $("mgConfirm").hidden = true;
+  $("mgStatus").className = "";
+  $("mgStatus").textContent = "Cancelled, nothing was changed";
 });
 
 // ---- SPARQL query ----

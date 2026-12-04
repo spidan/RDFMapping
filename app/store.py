@@ -127,3 +127,14 @@ def view(default_graphs: list, named_graphs: list):
         g = ds.graph(URIRef(iri))
         g += dataset.graph(URIRef(iri))
     return ds
+
+
+def view_with(extra: Graph, merge_graphs: list):
+    """A dataset whose default graph is extra (a graph that is not in the store, for example
+    freshly mapped data) plus the stored graphs in merge_graphs. It has no named graphs."""
+    ds = Dataset(default_union=False)
+    default = ds.graph(DATASET_DEFAULT_GRAPH_ID)
+    default += extra
+    for iri in merge_graphs:
+        default += dataset.graph(URIRef(iri))
+    return ds

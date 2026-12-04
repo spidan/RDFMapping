@@ -52,6 +52,32 @@ def graph_kind(iri: str) -> str:
     return "other"
 
 
+# ------------------------------------------------- writing (used by the web page)
+
+def make_mapping_graph(iri: str, rules: str) -> Graph:
+    """A mapping graph with one inline mapping, checked by reading it back."""
+    g = Graph()
+    node = URIRef(iri)
+    g.add((node, RDF.type, cfg.INLINE_MAPPING))
+    g.add((node, cfg.MAPPING_RULES, Literal(rules)))
+    read_mappings(g)
+    return g
+
+
+def make_source_graph(iri: str, text: str) -> Graph:
+    """A source graph with one inline source, checked by reading it back."""
+    kind = _sniff(text)
+    if kind is None:
+        raise MappingGraphError("Cannot tell whether the data is XML or JSON")
+    g = Graph()
+    node = URIRef(iri)
+    g.add((node, RDF.type, cfg.INLINE_SOURCE))
+    g.add((node, cfg.CONTENT, Literal(text)))
+    g.add((node, cfg.DATA_TYPE, cfg.XML_DATA_TYPE if kind == "xml" else cfg.JSON_DATA_TYPE))
+    read_sources(g)
+    return g
+
+
 # ---------------------------------------------------------------- helpers
 
 def _one(g: Graph, node: Node, prop: URIRef, what: str) -> Optional[Node]:

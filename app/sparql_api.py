@@ -4,17 +4,29 @@ GET  /sparql?query=...[&default-graph-uri=...][&named-graph-uri=...]
 POST /sparql   (application/x-www-form-urlencoded with query=...,
                 or application/sparql-query with the query as the body)
 
+If named-graph-uri names a mapping graph and a source graph (recognised by their
+IRI prefix, see app/mapping_config.py), the data is mapped first and the result
+is the default graph the query runs on. See app/build_graph.py.
+
 Plus a few routes to put graphs into the store:
 GET /graphs, PUT /graphs?graph=<iri>, DELETE /graphs?graph=<iri>
+POST /mapping-graphs  (stores YARRRML + source text as a mapping graph and a source graph)
 """
+import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from rdflib import Graph
 from fastapi.concurrency import run_in_threadpool
 from rdflib.plugins.sparql import prepareQuery
 from rdflib.plugins.sparql.algebra import traverse
 
 from app import store
+from app.build_graph import GraphNotFoundError, build_from_store
+from app import mapping_config as cfg
+from app.mapping_graphs import MappingGraphError, graph_kind, make_mapping_graph, make_source_graph
 
 router = APIRouter()
 
@@ -89,6 +101,12 @@ def run_query(query: str, default_graphs: list, named_graphs: list,
     if services:
         raise HTTPException(status_code=400, detail="SERVICE clauses are not allowed")
 
+    # Named graphs of the request that are mapping or source graphs. Only the request
+    # counts here, not FROM NAMED in the query text.
+    mapping_iris = [i for i in named_graphs if graph_kind(i) == "mapping"]
+    source_iris = [i for i in named_graphs if graph_kind(i) == "source"]
+    mapping_mode = bool(mapping_iris or source_iris)
+
     # FROM / FROM NAMED in the query. rdflib would download those IRIs from the
     # web, so take them out and resolve them against the stored graphs only.
     # A dataset given as request parameters wins over the query's own (protocol).
@@ -110,9 +128,22 @@ def run_query(query: str, default_graphs: list, named_graphs: list,
                             detail="Supported result formats: " + ", ".join(available))
     fmt, content_type = chosen
 
+    data = None
+    if mapping_mode:
+        # Map first.
+        # Every other graph of the request is merged into the default graph together with the result.
+        merge = default_graphs + [i for i in named_graphs if graph_kind(i) == "other"]
+        try:
+            data = build_from_store(mapping_iris, source_iris)
+        except GraphNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except MappingGraphError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
     try:
         with store.lock:
-            res = store.view(default_graphs, named_graphs).query(pq)
+            target = store.view_with(data, merge) if mapping_mode else store.view(default_graphs, named_graphs)
+            res = target.query(pq)
             body = to_tsv(res) if fmt == "tsv" else res.serialize(format=fmt)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Query failed: {e}")
@@ -176,6 +207,42 @@ async def graphs_put(request: Request, graph: str = Query(...)):
     except store.StoreError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"graph": graph, "triples": n}
+
+
+class MappingGraphsIn(BaseModel):
+    name: str
+    mapping: str      # YARRRML text
+    source: str       # XML or JSON text
+    overwrite: bool = False
+
+
+NAME_RE = re.compile(r"^[A-Za-z0-9._~-]+$")
+
+
+def _store_mapping_graphs(body: MappingGraphsIn):
+    name = body.name.strip()
+    if not NAME_RE.match(name):
+        raise HTTPException(status_code=400,
+                            detail="The name may only contain letters, digits and . _ ~ -")
+    m_iri, s_iri = cfg.MAPPING_GRAPH_PREFIX + name, cfg.SOURCE_GRAPH_PREFIX + name
+    try:
+        mg, sg = make_mapping_graph(m_iri, body.mapping), make_source_graph(s_iri, body.source)
+    except MappingGraphError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    existing = [i for i in (m_iri, s_iri) if store.get_graph(i) is not None]
+    if existing and not body.overwrite:
+        return JSONResponse(status_code=409, content={"detail": "Graph already exists", "exists": existing})
+    try:
+        for iri, g in ((m_iri, mg), (s_iri, sg)):
+            store.put_graph(iri, g.serialize(format="turtle"))
+    except store.StoreError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"mapping_graph": m_iri, "source_graph": s_iri, "replaced": existing}
+
+
+@router.post("/mapping-graphs")
+async def mapping_graphs_post(body: MappingGraphsIn):
+    return await run_in_threadpool(_store_mapping_graphs, body)
 
 
 @router.delete("/graphs")
