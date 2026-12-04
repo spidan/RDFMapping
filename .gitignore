@@ -3,3 +3,4 @@ __pycache__/
 body.json
 data/
 .pytest_cache/
+query.rq
