@@ -91,6 +91,12 @@
   </div>
   <div class="col">
     <h3>XML or JSON data source</h3>
+    <div class="store" style="margin:0 0 8px">
+      <label for="celex">CELEX</label>
+      <input type="text" id="celex" spellcheck="false" placeholder="e.g. 32026R1744" style="min-width:140px">
+      <button id="fetchCelex">Fetch Formex</button>
+      <span id="celexStatus"></span>
+    </div>
     <input type="file" id="sourceFile" accept=".xml,.json,.txt">
     <textarea id="source" placeholder="Paste XML or JSON here or choose a file"></textarea>
   </div>
@@ -263,6 +269,35 @@ $("download").addEventListener("click", () => {
   a.download = "output.ttl";
   a.click();
 });
+
+// ---- Fetch the Formex of an act by CELEX number (GET /formex/{celex}) into the source box ----
+$("fetchCelex").addEventListener("click", async () => {
+  const st = $("celexStatus");
+  const celex = $("celex").value.trim();
+  st.className = "";
+  if (!celex) { st.className = "error"; st.textContent = "Enter a CELEX number"; return; }
+  st.textContent = "Fetching...";
+  $("fetchCelex").disabled = true;
+  try {
+    const res = await fetch("/formex/" + encodeURIComponent(celex));
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = text;
+      try { msg = JSON.parse(text).detail || text; } catch (_) {}
+      st.className = "error";
+      st.textContent = "Error: " + msg;
+      return;
+    }
+    $("source").value = text;
+    st.textContent = "Loaded " + celex.toUpperCase() + " (" + Math.round(text.length / 1024) + " KB)";
+  } catch (err) {
+    st.className = "error";
+    st.textContent = "Request failed: " + err.message;
+  } finally {
+    $("fetchCelex").disabled = false;
+  }
+});
+$("celex").addEventListener("keydown", e => { if (e.key === "Enter") $("fetchCelex").click(); });
 
 // ---- Store the graph (PUT /graphs) ----
 $("store").addEventListener("click", async () => {
